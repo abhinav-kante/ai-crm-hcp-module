@@ -1,17 +1,16 @@
 import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
-import axios from 'axios';
+import apiClient, { errorMessage } from '../../api/client';
 
-const API_BASE = 'http://localhost:8000/api';
 
 // Async thunks
 export const fetchInteractions = createAsyncThunk(
   'interaction/fetchAll',
   async (_, { rejectWithValue }) => {
     try {
-      const response = await axios.get(`${API_BASE}/interactions`);
+      const response = await apiClient.get(`/interactions`);
       return response.data;
     } catch (error) {
-      return rejectWithValue(error.response?.data?.detail || 'Failed to fetch interactions');
+      return rejectWithValue(errorMessage(error, 'Failed to fetch interactions'));
     }
   }
 );
@@ -20,10 +19,10 @@ export const createInteraction = createAsyncThunk(
   'interaction/create',
   async (data, { rejectWithValue }) => {
     try {
-      const response = await axios.post(`${API_BASE}/interactions`, data);
+      const response = await apiClient.post(`/interactions`, data);
       return response.data;
     } catch (error) {
-      return rejectWithValue(error.response?.data?.detail || 'Failed to create interaction');
+      return rejectWithValue(errorMessage(error, 'Failed to create interaction'));
     }
   }
 );
@@ -32,10 +31,10 @@ export const updateInteraction = createAsyncThunk(
   'interaction/update',
   async ({ id, data }, { rejectWithValue }) => {
     try {
-      const response = await axios.put(`${API_BASE}/interactions/${id}`, data);
+      const response = await apiClient.put(`/interactions/${id}`, data);
       return response.data;
     } catch (error) {
-      return rejectWithValue(error.response?.data?.detail || 'Failed to update interaction');
+      return rejectWithValue(errorMessage(error, 'Failed to update interaction'));
     }
   }
 );
@@ -44,10 +43,10 @@ export const fetchHCPs = createAsyncThunk(
   'interaction/fetchHCPs',
   async (search = '', { rejectWithValue }) => {
     try {
-      const response = await axios.get(`${API_BASE}/hcps`, { params: { search } });
+      const response = await apiClient.get(`/hcps`, { params: { search } });
       return response.data;
     } catch (error) {
-      return rejectWithValue(error.response?.data?.detail || 'Failed to fetch HCPs');
+      return rejectWithValue(errorMessage(error, 'Failed to fetch HCPs'));
     }
   }
 );
@@ -151,6 +150,11 @@ const interactionSlice = createSlice({
       state.error = null;
       state.successMessage = null;
     },
+    /** Show a validation message raised in the UI rather than by the server. */
+    setErrorMessage: (state, action) => {
+      state.error = action.payload;
+      state.successMessage = null;
+    },
   },
   extraReducers: (builder) => {
     builder
@@ -212,5 +216,6 @@ export const {
   resetForm,
   setSelectedInteraction,
   clearMessages,
+  setErrorMessage,
 } = interactionSlice.actions;
 export default interactionSlice.reducer;

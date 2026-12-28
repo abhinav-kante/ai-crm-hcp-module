@@ -5,14 +5,32 @@ Main application entry point. Configures CORS, includes routers, and initializes
 Run: uvicorn main:app --reload --port 8000
 """
 
+import logging
 import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
+from agent.llm import get_model_name, is_configured
 from database import engine, Base
 from routers import chat, interactions, hcps
 
 load_dotenv()
+
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+
+# Origins allowed to call this API, comma-separated in CORS_ORIGINS.
+DEFAULT_CORS_ORIGINS = (
+    "http://localhost:5173,http://127.0.0.1:5173,"
+    "http://localhost:5174,http://127.0.0.1:5174,http://localhost:3000"
+)
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in (os.getenv("CORS_ORIGINS") or DEFAULT_CORS_ORIGINS).split(",")
+    if origin.strip()
+]
 
 # Create database tables
 Base.metadata.create_all(bind=engine)
@@ -27,7 +45,7 @@ app = FastAPI(
 # Configure CORS for React frontend
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:5174", "http://127.0.0.1:5173", "http://127.0.0.1:5174", "http://localhost:3000"],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -57,10 +75,17 @@ async def root():
 
 @app.get("/api/health")
 async def health_check():
-    """API health check."""
-    groq_key = os.getenv("GROQ_API_KEY", "")
+    """API health check.
+
+    The UI uses ``agent_ready`` to decide whether to show the agent as
+    active, so these values are read from the real configuration rather
+    than hard-coded.
+    """
+    agent_ready = is_configured()
     return {
         "status": "healthy",
-        "groq_configured": bool(groq_key and groq_key != "your_groq_api_key_here"),
-        "database": "sqlite"
+        "groq_configured": agent_ready,
+        "agent_ready": agent_ready,
+        "model": get_model_name(),
+        "database": engine.dialect.name,
     }

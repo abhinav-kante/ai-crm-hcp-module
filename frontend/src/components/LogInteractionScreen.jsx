@@ -1,6 +1,11 @@
 import { useEffect } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
-import { fetchInteractions, fetchHCPs } from '../features/interaction/interactionSlice';
+import {
+  fetchInteractions,
+  fetchHCPs,
+  clearMessages,
+} from '../features/interaction/interactionSlice';
+import { fetchHealth } from '../features/health/healthSlice';
 import InteractionForm from './InteractionForm';
 import ChatPanel from './ChatPanel';
 import InteractionHistory from './InteractionHistory';
@@ -9,11 +14,33 @@ import './LogInteractionScreen.css';
 const LogInteractionScreen = () => {
   const dispatch = useDispatch();
   const { successMessage, error } = useSelector((state) => state.interaction);
+  const { checked, online, agentReady } = useSelector((state) => state.health);
 
   useEffect(() => {
     dispatch(fetchInteractions());
     dispatch(fetchHCPs());
+    dispatch(fetchHealth());
+
+    // Re-check periodically so the badge notices the backend going away.
+    const timer = setInterval(() => dispatch(fetchHealth()), 30000);
+    return () => clearInterval(timer);
   }, [dispatch]);
+
+  // Toasts used to stay on screen forever. Clear them a few seconds after
+  // they appear, and whenever a new one replaces the old.
+  useEffect(() => {
+    if (!successMessage && !error) return undefined;
+    const timer = setTimeout(() => dispatch(clearMessages()), 5000);
+    return () => clearTimeout(timer);
+  }, [successMessage, error, dispatch]);
+
+  const agentStatus = !checked
+    ? { label: 'Checking…', modifier: 'pending' }
+    : !online
+      ? { label: 'Backend Offline', modifier: 'offline' }
+      : agentReady
+        ? { label: 'AI Agent Active', modifier: 'active' }
+        : { label: 'AI Key Missing', modifier: 'warning' };
 
   return (
     <div className="log-screen">
@@ -41,9 +68,9 @@ const LogInteractionScreen = () => {
           </div>
         </div>
         <div className="header__right">
-          <div className="header__status">
+          <div className={`header__status header__status--${agentStatus.modifier}`}>
             <span className="status-dot"></span>
-            <span className="status-text">AI Agent Active</span>
+            <span className="status-text">{agentStatus.label}</span>
           </div>
         </div>
       </header>

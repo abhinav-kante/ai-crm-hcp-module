@@ -77,6 +77,34 @@
   border: 1px solid rgba(52, 211, 153, 0.2);
 }
 
+/* The badge reflects the real state of /api/health, not a fixed label. */
+.header__status--warning {
+  background: var(--warning-bg);
+  border-color: rgba(251, 191, 36, 0.25);
+}
+
+.header__status--warning .status-dot {
+  background: var(--warning);
+}
+
+.header__status--offline {
+  background: var(--danger-bg);
+  border-color: rgba(248, 113, 113, 0.25);
+}
+
+.header__status--offline .status-dot {
+  background: var(--danger);
+}
+
+.header__status--pending {
+  background: rgba(95, 101, 119, 0.12);
+  border-color: rgba(95, 101, 119, 0.25);
+}
+
+.header__status--pending .status-dot {
+  background: var(--text-muted);
+}
+
 .status-dot {
   width: 8px;
   height: 8px;

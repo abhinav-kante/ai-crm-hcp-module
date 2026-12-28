@@ -1,7 +1,8 @@
-import { useState, useEffect, useCallback } from 'react';
-import { useDispatch, useSelector } from 'react-redux';
+import { useState, useEffect, useRef } from 'react';
+import { useDispatch, useSelector, useStore } from 'react-redux';
 import {
   setFormField,
+  setErrorMessage,
   setHcpName,
   selectHcp,
   resetForm,
@@ -20,6 +21,10 @@ const InteractionForm = () => {
   const { formData, hcps, loading, selectedInteraction, hcpLoading } = useSelector(
     (state) => state.interaction
   );
+  const store = useStore();
+  const storeRef = useRef(store);
+  storeRef.current = store;
+  const recognitionRef = useRef(null);
   const [showHCPDropdown, setShowHCPDropdown] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [aiSuggestions, setAiSuggestions] = useState([
@@ -52,7 +57,16 @@ const InteractionForm = () => {
     e.preventDefault();
     dispatch(clearMessages());
 
+    // The HCP must be picked from the dropdown: a typed name alone does not
+    // identify a doctor, and saving without one is what this message prevents.
     if (!formData.hcp_id) {
+      dispatch(
+        setErrorMessage(
+          formData.hcp_name
+            ? `Select "${formData.hcp_name}" from the dropdown list to confirm which doctor you mean.`
+            : 'Choose a doctor from the HCP Name list before saving.'
+        )
+      );
       return;
     }
 
@@ -77,38 +91,74 @@ const InteractionForm = () => {
     }
   };
 
+  /**
+   * Start or stop dictation.
+   *
+   * The recogniser is kept in a ref. Building a new one on every click, as
+   * this did before, meant "stop" created a fresh recogniser and stopped
+   * that instead of the one actually running, so it never stopped.
+   *
+   * Only final results are appended, and each result is appended once, so
+   * the interim text no longer lands in the field repeatedly.
+   */
   const handleVoiceNote = () => {
-    if (!('webkitSpeechRecognition' in window || 'SpeechRecognition' in window)) {
-      alert('Speech recognition is not supported in your browser.');
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
       return;
     }
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    const recognition = new SpeechRecognition();
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.lang = 'en-US';
-
-    if (isListening) {
-      recognition.stop();
-      setIsListening(false);
+    if (!SpeechRecognition) {
+      dispatch(setErrorMessage('Speech recognition is not supported in this browser.'));
       return;
     }
 
-    setIsListening(true);
-    recognition.start();
+    const recognition = new SpeechRecognition();
+    recognition.continuous = true;
+    recognition.interimResults = false;
+    recognition.lang = 'en-US';
 
     recognition.onresult = (event) => {
-      let transcript = '';
+      let finalText = '';
       for (let i = event.resultIndex; i < event.results.length; i++) {
-        transcript += event.results[i][0].transcript;
+        if (event.results[i].isFinal) {
+          finalText += event.results[i][0].transcript;
+        }
       }
-      dispatch(setFormField({ field: 'topics_discussed', value: formData.topics_discussed + ' ' + transcript }));
+      const addition = finalText.trim();
+      if (!addition) return;
+
+      // Read the latest value from the store, not from the closure, so
+      // consecutive phrases do not overwrite one another.
+      const current = storeRef.current.getState().interaction.formData.topics_discussed;
+      dispatch(
+        setFormField({
+          field: 'topics_discussed',
+          value: current ? `${current} ${addition}` : addition,
+        })
+      );
     };
 
-    recognition.onerror = () => setIsListening(false);
-    recognition.onend = () => setIsListening(false);
+    const finish = () => {
+      recognitionRef.current = null;
+      setIsListening(false);
+    };
+
+    recognition.onerror = (event) => {
+      if (event?.error && event.error !== 'aborted' && event.error !== 'no-speech') {
+        dispatch(setErrorMessage(`Voice note stopped: ${event.error}`));
+      }
+      finish();
+    };
+    recognition.onend = finish;
+
+    recognitionRef.current = recognition;
+    setIsListening(true);
+    recognition.start();
   };
+
+  // Stop dictation if the form unmounts while the microphone is live.
+  useEffect(() => () => recognitionRef.current?.abort(), []);
 
   return (
     <div className="interaction-form">
@@ -341,7 +391,7 @@ const InteractionForm = () => {
           <button
             type="submit"
             className="btn btn--primary"
-            disabled={loading || !formData.hcp_id}
+            disabled={loading}
           >
             {loading ? (
               <span className="btn__loader"></span>
