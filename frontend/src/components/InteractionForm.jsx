@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import {
   setFormField,
+  setHcpName,
+  selectHcp,
   resetForm,
   createInteraction,
   updateInteraction,
@@ -19,7 +21,6 @@ const InteractionForm = () => {
     (state) => state.interaction
   );
   const [showHCPDropdown, setShowHCPDropdown] = useState(false);
-  const [hcpSearch, setHcpSearch] = useState('');
   const [isListening, setIsListening] = useState(false);
   const [aiSuggestions, setAiSuggestions] = useState([
     'Schedule follow-up meeting in 2 weeks',
@@ -27,20 +28,19 @@ const InteractionForm = () => {
     'Add Dr. Sharma to advisory board invite list',
   ]);
 
-  // Debounced HCP search
+  // Debounced HCP search. The query is the form's own hcp_name field, so the
+  // box always shows what the form holds - after a submit, a Reset or an Edit
+  // alike - instead of a stale local copy.
+  const hcpQuery = formData.hcp_name;
   useEffect(() => {
     const timer = setTimeout(() => {
-      if (hcpSearch.length >= 1) {
-        dispatch(fetchHCPs(hcpSearch));
-      }
+      dispatch(fetchHCPs(hcpQuery || ''));
     }, 300);
     return () => clearTimeout(timer);
-  }, [hcpSearch, dispatch]);
+  }, [hcpQuery, dispatch]);
 
   const handleHCPSelect = (hcp) => {
-    dispatch(setFormField({ field: 'hcp_id', value: hcp.id }));
-    dispatch(setFormField({ field: 'hcp_name', value: hcp.name }));
-    setHcpSearch(hcp.name);
+    dispatch(selectHcp({ id: hcp.id, name: hcp.name }));
     setShowHCPDropdown(false);
   };
 
@@ -131,11 +131,10 @@ const InteractionForm = () => {
                   type="text"
                   id="hcp-name-input"
                   placeholder="Search or select HCP..."
-                  value={hcpSearch || formData.hcp_name}
+                  value={formData.hcp_name}
                   onChange={(e) => {
-                    setHcpSearch(e.target.value);
                     setShowHCPDropdown(true);
-                    dispatch(setFormField({ field: 'hcp_name', value: e.target.value }));
+                    dispatch(setHcpName(e.target.value));
                   }}
                   onFocus={() => setShowHCPDropdown(true)}
                   onBlur={() => setTimeout(() => setShowHCPDropdown(false), 200)}

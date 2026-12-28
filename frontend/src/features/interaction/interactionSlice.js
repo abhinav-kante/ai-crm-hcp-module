@@ -52,12 +52,35 @@ export const fetchHCPs = createAsyncThunk(
   }
 );
 
-const initialFormState = {
+/**
+ * Today's date in the user's own timezone, as YYYY-MM-DD.
+ * `toISOString()` would give the UTC date, which is still "yesterday" in
+ * India until 05:30 local time.
+ */
+export const localDate = () => {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+};
+
+/** The current local time as HH:MM. */
+export const localTime = () => {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+};
+
+/**
+ * A blank form. Built by a function, not a constant, so the date and time are
+ * read at the moment the form is opened or reset rather than when the page
+ * was first loaded.
+ */
+const blankForm = () => ({
   hcp_id: '',
   hcp_name: '',
   interaction_type: 'Meeting',
-  date: new Date().toISOString().split('T')[0],
-  time: new Date().toTimeString().slice(0, 5),
+  date: localDate(),
+  time: localTime(),
   attendees: '',
   topics_discussed: '',
   materials_shared: '',
@@ -65,12 +88,12 @@ const initialFormState = {
   sentiment: 'Neutral',
   outcomes: '',
   follow_up_actions: '',
-};
+});
 
 const interactionSlice = createSlice({
   name: 'interaction',
   initialState: {
-    formData: { ...initialFormState },
+    formData: blankForm(),
     interactions: [],
     hcps: [],
     loading: false,
@@ -84,8 +107,24 @@ const interactionSlice = createSlice({
       const { field, value } = action.payload;
       state.formData[field] = value;
     },
+    /**
+     * Typing a doctor's name by hand invalidates whatever was selected from
+     * the dropdown. Without this, editing the text after picking a doctor
+     * would keep the old hcp_id and save the interaction against the wrong
+     * person.
+     */
+    setHcpName: (state, action) => {
+      state.formData.hcp_name = action.payload;
+      state.formData.hcp_id = '';
+    },
+    selectHcp: (state, action) => {
+      state.formData.hcp_id = action.payload.id;
+      state.formData.hcp_name = action.payload.name;
+    },
+    /** Clear the form and leave edit mode, so the next save creates a record. */
     resetForm: (state) => {
-      state.formData = { ...initialFormState };
+      state.formData = blankForm();
+      state.selectedInteraction = null;
       state.successMessage = null;
       state.error = null;
     },
@@ -131,7 +170,8 @@ const interactionSlice = createSlice({
         state.loading = false;
         state.interactions.unshift(action.payload);
         state.successMessage = 'Interaction logged successfully!';
-        state.formData = { ...initialFormState };
+        state.formData = blankForm();
+        state.selectedInteraction = null;
       })
       .addCase(createInteraction.rejected, (state, action) => {
         state.loading = false;
@@ -144,7 +184,10 @@ const interactionSlice = createSlice({
         const idx = state.interactions.findIndex(i => i.id === action.payload.id);
         if (idx !== -1) state.interactions[idx] = action.payload;
         state.successMessage = 'Interaction updated successfully!';
+        // Leave edit mode and clear the form, otherwise pressing save again
+        // would create a duplicate of the record just updated.
         state.selectedInteraction = null;
+        state.formData = blankForm();
       })
       .addCase(updateInteraction.rejected, (state, action) => {
         state.loading = false;
@@ -162,5 +205,12 @@ const interactionSlice = createSlice({
   },
 });
 
-export const { setFormField, resetForm, setSelectedInteraction, clearMessages } = interactionSlice.actions;
+export const {
+  setFormField,
+  setHcpName,
+  selectHcp,
+  resetForm,
+  setSelectedInteraction,
+  clearMessages,
+} = interactionSlice.actions;
 export default interactionSlice.reducer;

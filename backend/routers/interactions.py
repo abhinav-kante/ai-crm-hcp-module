@@ -2,13 +2,12 @@
 Interactions router - CRUD endpoints for HCP interactions.
 """
 
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.orm import Session, joinedload
 from typing import Optional, List
-from datetime import datetime
 from database import get_db
-from models import Interaction, HCP
-from schemas import InteractionCreate, InteractionUpdate, InteractionResponse, InteractionWithHCP
+from models import Interaction, HCP, utcnow
+from schemas import InteractionCreate, InteractionUpdate, InteractionWithHCP
 
 router = APIRouter(prefix="/api/interactions", tags=["Interactions"])
 
@@ -17,66 +16,50 @@ router = APIRouter(prefix="/api/interactions", tags=["Interactions"])
 async def list_interactions(
     hcp_id: Optional[int] = None,
     interaction_type: Optional[str] = None,
-    limit: int = 50,
+    limit: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db)
 ):
-    """List all interactions with optional filters."""
-    query = db.query(Interaction)
-    
+    """List all interactions with optional filters.
+
+    ``limit`` is capped so a client cannot ask for the whole table at once.
+    The HCP of each interaction is eager-loaded, which keeps this to a single
+    query instead of one extra SELECT per row.
+    """
+    query = db.query(Interaction).options(joinedload(Interaction.hcp))
+
     if hcp_id:
         query = query.filter(Interaction.hcp_id == hcp_id)
     if interaction_type:
         query = query.filter(Interaction.interaction_type == interaction_type)
-    
-    interactions = query.order_by(Interaction.created_at.desc()).limit(limit).all()
-    
-    # Manually attach HCP data
-    result = []
-    for interaction in interactions:
-        hcp = db.query(HCP).filter(HCP.id == interaction.hcp_id).first()
-        inter_dict = {
-            "id": interaction.id,
-            "hcp_id": interaction.hcp_id,
-            "interaction_type": interaction.interaction_type,
-            "date": interaction.date,
-            "time": interaction.time,
-            "attendees": interaction.attendees,
-            "topics_discussed": interaction.topics_discussed,
-            "materials_shared": interaction.materials_shared,
-            "samples_distributed": interaction.samples_distributed,
-            "sentiment": interaction.sentiment,
-            "outcomes": interaction.outcomes,
-            "follow_up_actions": interaction.follow_up_actions,
-            "ai_summary": interaction.ai_summary,
-            "ai_suggested_followups": interaction.ai_suggested_followups,
-            "created_at": interaction.created_at,
-            "updated_at": interaction.updated_at,
-            "hcp": hcp
-        }
-        result.append(inter_dict)
-    
-    return result
+
+    return query.order_by(Interaction.created_at.desc()).limit(limit).all()
 
 
 @router.get("/{interaction_id}", response_model=InteractionWithHCP)
 async def get_interaction(interaction_id: int, db: Session = Depends(get_db)):
     """Get a single interaction by ID."""
-    interaction = db.query(Interaction).filter(Interaction.id == interaction_id).first()
+    interaction = (
+        db.query(Interaction)
+        .options(joinedload(Interaction.hcp))
+        .filter(Interaction.id == interaction_id)
+        .first()
+    )
     if not interaction:
         raise HTTPException(status_code=404, detail="Interaction not found")
-    
-    hcp = db.query(HCP).filter(HCP.id == interaction.hcp_id).first()
-    return {**interaction.__dict__, "hcp": hcp}
+    return interaction
 
 
-@router.post("", response_model=InteractionResponse)
+@router.post("", response_model=InteractionWithHCP, status_code=201)
 async def create_interaction(data: InteractionCreate, db: Session = Depends(get_db)):
-    """Create a new interaction via form submission."""
-    # Verify HCP exists
+    """Create a new interaction via form submission.
+
+    The response carries the nested HCP so the UI can show the doctor's name
+    on the new card straight away instead of falling back to "HCP #id".
+    """
     hcp = db.query(HCP).filter(HCP.id == data.hcp_id).first()
     if not hcp:
         raise HTTPException(status_code=404, detail=f"HCP with id {data.hcp_id} not found")
-    
+
     interaction = Interaction(**data.model_dump())
     db.add(interaction)
     db.commit()
@@ -84,19 +67,27 @@ async def create_interaction(data: InteractionCreate, db: Session = Depends(get_
     return interaction
 
 
-@router.put("/{interaction_id}", response_model=InteractionResponse)
+@router.put("/{interaction_id}", response_model=InteractionWithHCP)
 async def update_interaction(interaction_id: int, data: InteractionUpdate, db: Session = Depends(get_db)):
-    """Update an existing interaction."""
+    """Update an existing interaction. Only the fields sent are changed."""
     interaction = db.query(Interaction).filter(Interaction.id == interaction_id).first()
     if not interaction:
         raise HTTPException(status_code=404, detail="Interaction not found")
-    
+
     update_data = data.model_dump(exclude_unset=True)
+
+    if "hcp_id" in update_data and update_data["hcp_id"] is not None:
+        hcp = db.query(HCP).filter(HCP.id == update_data["hcp_id"]).first()
+        if not hcp:
+            raise HTTPException(
+                status_code=404, detail=f"HCP with id {update_data['hcp_id']} not found"
+            )
+
     for field, value in update_data.items():
         if value is not None:
             setattr(interaction, field, value)
-    
-    interaction.updated_at = datetime.utcnow()
+
+    interaction.updated_at = utcnow()
     db.commit()
     db.refresh(interaction)
     return interaction
@@ -108,7 +99,7 @@ async def delete_interaction(interaction_id: int, db: Session = Depends(get_db))
     interaction = db.query(Interaction).filter(Interaction.id == interaction_id).first()
     if not interaction:
         raise HTTPException(status_code=404, detail="Interaction not found")
-    
+
     db.delete(interaction)
     db.commit()
     return {"status": "success", "message": f"Interaction #{interaction_id} deleted."}

@@ -9,17 +9,23 @@ Defines 5 tools used by the AI agent for managing HCP interactions:
 """
 
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 from langchain_core.tools import tool
 from sqlalchemy import or_
 from database import SessionLocal
 from models import HCP, Interaction, Product
+from agent.hcp_matching import describe_hcp, find_hcps_by_name
 
 
 def get_db_session():
     """Get a fresh database session for tool usage."""
     return SessionLocal()
+
+
+def _utcnow():
+    """Current UTC time, without the deprecated ``datetime.utcnow()``."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 @tool
@@ -34,11 +40,21 @@ def log_interaction(
     materials_shared: Optional[str] = None,
     samples_distributed: Optional[str] = None,
     outcomes: Optional[str] = None,
-    follow_up_actions: Optional[str] = None
+    follow_up_actions: Optional[str] = None,
+    hcp_id: Optional[int] = None,
+    create_new_hcp: Optional[bool] = False
 ) -> str:
     """Log a new interaction with a Healthcare Professional (HCP).
     Use this tool when the user wants to record a meeting, call, email, or any interaction with a doctor/HCP.
-    
+
+    If several HCPs match the name, this tool does NOT guess: it returns
+    status "needs_clarification" with the candidates. Ask the user which one
+    they meant and call the tool again with hcp_id set to their choice.
+
+    If no HCP matches, the tool returns status "needs_confirmation" instead of
+    silently creating a duplicate doctor. Ask the user to confirm that this is
+    a new doctor, then call the tool again with create_new_hcp=True.
+
     Args:
         hcp_name: Full name of the HCP (e.g., "Dr. Priya Sharma")
         interaction_type: Type of interaction - Meeting, Phone Call, Email, Video Call, or Conference
@@ -51,24 +67,55 @@ def log_interaction(
         samples_distributed: Product samples given to HCP (optional)
         outcomes: Key outcomes or agreements from the interaction (optional)
         follow_up_actions: Planned follow-up steps (optional)
-    
+        hcp_id: Exact HCP id, once the user has picked from a candidate list (optional)
+        create_new_hcp: Set to True only after the user confirms the doctor is new (optional)
+
     Returns:
         Confirmation message with the logged interaction details.
     """
     db = get_db_session()
     try:
-        # Find the HCP by name (fuzzy match)
-        hcp = db.query(HCP).filter(HCP.name.ilike(f"%{hcp_name}%")).first()
-        
-        if not hcp:
-            # Create a new HCP if not found
-            hcp = HCP(name=hcp_name, specialty="General")
-            db.add(hcp)
-            db.commit()
-            db.refresh(hcp)
-            hcp_status = f"New HCP profile created for '{hcp_name}'."
+        if hcp_id is not None:
+            hcp = db.query(HCP).filter(HCP.id == hcp_id).first()
+            if not hcp:
+                return json.dumps({
+                    "status": "error",
+                    "message": f"No HCP with id {hcp_id} exists."
+                })
+            hcp_status = f"Using HCP #{hcp.id}: {hcp.name}."
         else:
-            hcp_status = f"Found existing HCP: {hcp.name} ({hcp.specialty} at {hcp.institution})."
+            matches = find_hcps_by_name(db, hcp_name)
+
+            if len(matches) > 1:
+                return json.dumps({
+                    "status": "needs_clarification",
+                    "message": (
+                        f"{len(matches)} doctors match '{hcp_name}'. Ask the user which "
+                        f"one they mean, then call log_interaction again with hcp_id."
+                    ),
+                    "candidates": [describe_hcp(h) for h in matches],
+                })
+
+            if not matches:
+                if not create_new_hcp:
+                    return json.dumps({
+                        "status": "needs_confirmation",
+                        "message": (
+                            f"No existing doctor matches '{hcp_name}'. Ask the user to "
+                            f"confirm that '{hcp_name}' is a new HCP, then call "
+                            f"log_interaction again with create_new_hcp=True. "
+                            f"Do not log the interaction until they confirm."
+                        ),
+                        "hcp_name": hcp_name,
+                    })
+                hcp = HCP(name=hcp_name, specialty="General")
+                db.add(hcp)
+                db.commit()
+                db.refresh(hcp)
+                hcp_status = f"New HCP profile created for '{hcp_name}'."
+            else:
+                hcp = matches[0]
+                hcp_status = f"Found existing HCP: {hcp.name} ({hcp.specialty} at {hcp.institution})."
 
         # Create the interaction
         interaction = Interaction(
@@ -176,7 +223,7 @@ def edit_interaction(
         if not updated_fields:
             return json.dumps({"status": "info", "message": "No fields to update were provided."})
 
-        interaction.updated_at = datetime.utcnow()
+        interaction.updated_at = _utcnow()
         db.commit()
 
         hcp = db.query(HCP).filter(HCP.id == interaction.hcp_id).first()
@@ -229,7 +276,17 @@ def suggest_followups(
                     "date": interaction.date,
                 }
         elif hcp_name:
-            hcp = db.query(HCP).filter(HCP.name.ilike(f"%{hcp_name}%")).first()
+            matches = find_hcps_by_name(db, hcp_name)
+            if len(matches) > 1:
+                return json.dumps({
+                    "status": "needs_clarification",
+                    "message": (
+                        f"{len(matches)} doctors match '{hcp_name}'. Ask the user which "
+                        f"one they mean before suggesting follow-ups."
+                    ),
+                    "candidates": [describe_hcp(h) for h in matches],
+                })
+            hcp = matches[0] if matches else None
             if hcp:
                 latest_interaction = (
                     db.query(Interaction)
@@ -305,10 +362,21 @@ def get_hcp_insights(hcp_name: str) -> str:
     """
     db = get_db_session()
     try:
-        hcp = db.query(HCP).filter(HCP.name.ilike(f"%{hcp_name}%")).first()
-        
-        if not hcp:
+        matches = find_hcps_by_name(db, hcp_name)
+
+        if not matches:
             return json.dumps({"status": "error", "message": f"No HCP found matching '{hcp_name}'."})
+
+        if len(matches) > 1:
+            return json.dumps({
+                "status": "needs_clarification",
+                "message": (
+                    f"{len(matches)} doctors match '{hcp_name}'. Ask the user which one they mean."
+                ),
+                "candidates": [describe_hcp(h) for h in matches],
+            })
+
+        hcp = matches[0]
 
         # Get all interactions for this HCP
         interactions = (
