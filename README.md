@@ -1,199 +1,257 @@
 # AI-First CRM — HCP Interaction Logger
 
-> An AI-powered Customer Relationship Management system for pharmaceutical field representatives to log, manage, and analyze interactions with Healthcare Professionals (HCPs).
+> A CRM for pharmaceutical field representatives to log, manage and analyse their
+> interactions with Healthcare Professionals (HCPs) — through a structured form
+> or a conversational AI agent.
 
-![Tech Stack](https://img.shields.io/badge/React-18-blue?logo=react) ![FastAPI](https://img.shields.io/badge/FastAPI-0.115-green?logo=fastapi) ![LangGraph](https://img.shields.io/badge/LangGraph-Agent-purple) ![Groq](https://img.shields.io/badge/Groq-gemma2--9b--it-orange)
+![React](https://img.shields.io/badge/React-19-blue?logo=react)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.136-green?logo=fastapi)
+![LangGraph](https://img.shields.io/badge/LangGraph-1.1-purple)
+![Groq](https://img.shields.io/badge/Groq-gpt--oss--20b-orange)
+
+New to the project? Read **[docs/PROJECT_EXPLAINED.md](docs/PROJECT_EXPLAINED.md)** —
+a beginner-friendly walkthrough with diagrams.
 
 ---
 
-## 🏗️ Architecture
+## Architecture
 
 ```
-Frontend (React + Redux + Vite)
+Frontend (React + Redux Toolkit + Vite)
     │
-    ├── Structured Form Panel ──────┐
-    │                               ├── REST API ──► FastAPI Backend
-    └── AI Chat Panel ──────────────┘                     │
-                                                          ├── LangGraph Agent
-                                                          │     └── 5 AI Tools
-                                                          │           ├── log_interaction
-                                                          │           ├── edit_interaction
-                                                          │           ├── suggest_followups
-                                                          │           ├── get_hcp_insights
-                                                          │           └── search_hcp
-                                                          │
-                                                          ├── Groq LLM (gemma2-9b-it)
-                                                          └── SQLite Database
+    ├── Structured form ────────────┐
+    │                               ├── REST ──► FastAPI backend
+    └── AI chat panel ──────────────┘               │
+                                                    ├── LangGraph agent
+                                                    │     └── 7 tools
+                                                    ├── Groq LLM (GROQ_MODEL)
+                                                    └── SQLAlchemy ──► SQLite or MySQL
 ```
 
-## ✨ Features
+## Features
 
-- **Dual Input Modes**: Log interactions via a structured form OR conversational AI chat
-- **5 LangGraph Agent Tools**:
-  1. `log_interaction` — Record HCP meetings, calls, emails with AI entity extraction
-  2. `edit_interaction` — Modify existing interaction records via natural language
-  3. `suggest_followups` — AI-powered follow-up action recommendations
-  4. `get_hcp_insights` — HCP profile analysis with engagement metrics
-  5. `search_hcp` — Search HCPs by name, specialty, institution, territory
-- **AI-Powered Features**: Sentiment analysis, conversation summarization, entity extraction
-- **Voice Notes**: Browser-based speech recognition for hands-free logging
-- **Premium UI**: Dark glassmorphism theme with micro-animations
+- **Two ways to log an interaction** — a structured form, or plain English in the chat panel.
+- **Seven LangGraph agent tools** — see the table below.
+- **Safe doctor matching** — "Dr. Sharma" finds "Dr. Priya Sharma"; when several
+  doctors match, the agent asks which one rather than guessing, and it will not
+  create a new doctor without confirmation.
+- **AI follow-up suggestions** generated from the interaction in front of you,
+  with a deterministic fallback when the model is unavailable.
+- **Voice notes** via the browser's Speech Recognition API.
+- **Delete with confirmation**, full edit support, and a live backend/agent status badge.
+- **Dark glassmorphism UI** with a responsive layout down to phone width.
 
-## 🛠️ Tech Stack
+## Tech stack
 
 | Layer | Technology |
 |-------|-----------|
-| Frontend | React 18, Redux Toolkit, Vite, Axios |
-| Backend | Python 3.11+, FastAPI, SQLAlchemy |
-| AI Agent | LangGraph (StateGraph), LangChain |
-| LLM | Groq Cloud — gemma2-9b-it model |
-| Database | SQLite (via SQLAlchemy ORM) |
-| Font | Google Inter |
+| Frontend | React 19, Redux Toolkit, Vite 8, Axios |
+| Backend | Python 3.11+, FastAPI, SQLAlchemy 2, Pydantic 2 |
+| AI agent | LangGraph (StateGraph + MemorySaver), LangChain |
+| LLM | Groq Cloud — model set by `GROQ_MODEL`, default `openai/gpt-oss-20b` |
+| Database | SQLite by default; MySQL via `DATABASE_URL` |
+| Tests | pytest (backend), Vitest + React Testing Library (frontend) |
 
-## 🚀 Quick Start
+---
+
+## Quick start
 
 ### Prerequisites
 
-- **Node.js** 18+ and npm
-- **Python** 3.11+
-- **Groq API Key** — Get one free at [console.groq.com](https://console.groq.com/keys)
+- **Python** 3.11 or newer
+- **Node.js** 18 or newer
+- A **Groq API key** — free at [console.groq.com/keys](https://console.groq.com/keys)
 
-### 1. Clone & Setup Backend
+### 1. Backend
 
 ```bash
 cd backend
 
-# Create virtual environment
 python -m venv venv
-venv\Scripts\activate   # Windows
-# source venv/bin/activate  # macOS/Linux
+venv\Scripts\activate          # Windows
+# source venv/bin/activate     # macOS/Linux
 
-# Install dependencies
 pip install -r requirements.txt
 
-# Configure API key
-# Edit .env file and add your Groq API key:
-# GROQ_API_KEY=gsk_your_actual_key_here
+copy .env.example .env         # Windows
+# cp .env.example .env         # macOS/Linux
+# then edit .env and set GROQ_API_KEY
 
-# Seed the database
-python seed.py
-
-# Start the server
+python seed.py                 # sample HCPs, products and interactions
 uvicorn main:app --reload --port 8000
 ```
 
-### 2. Setup Frontend
+API docs: <http://localhost:8000/docs>
+
+### 2. Frontend
 
 ```bash
 cd frontend
-
-# Install dependencies
 npm install
-
-# Start dev server
 npm run dev
 ```
 
-### 3. Open the App
+App: <http://localhost:5173>
 
-- Frontend: [http://localhost:5173](http://localhost:5173)
-- Backend API Docs: [http://localhost:8000/docs](http://localhost:8000/docs)
+The dev server proxies `/api` to `http://localhost:8000`, so no CORS setup is
+needed for local work.
 
-## 📁 Project Structure
+---
 
-```
-├── backend/
-│   ├── main.py              # FastAPI entry point
-│   ├── database.py          # SQLAlchemy setup
-│   ├── models.py            # ORM models (HCP, Interaction, Product)
-│   ├── schemas.py           # Pydantic schemas
-│   ├── seed.py              # Database seeder
-│   ├── requirements.txt     # Python dependencies
-│   ├── .env                 # Environment variables
-│   ├── agent/
-│   │   ├── graph.py         # LangGraph StateGraph definition
-│   │   └── tools.py         # 5 LangGraph tool definitions
-│   └── routers/
-│       ├── chat.py          # AI chat endpoint
-│       ├── interactions.py  # CRUD endpoints
-│       └── hcps.py          # HCP search endpoints
-│
-├── frontend/
-│   ├── src/
-│   │   ├── main.jsx         # React entry point
-│   │   ├── App.jsx          # Main app component
-│   │   ├── index.css        # Design system & global styles
-│   │   ├── app/store.js     # Redux store
-│   │   ├── features/
-│   │   │   ├── interaction/interactionSlice.js
-│   │   │   └── chat/chatSlice.js
-│   │   └── components/
-│   │       ├── LogInteractionScreen.jsx
-│   │       ├── InteractionForm.jsx
-│   │       ├── ChatPanel.jsx
-│   │       ├── SentimentSelector.jsx
-│   │       └── InteractionHistory.jsx
-│   └── package.json
-│
-└── README.md
+## Environment variables
+
+### `backend/.env`
+
+| Variable | Required | Default | Purpose |
+|----------|----------|---------|---------|
+| `GROQ_API_KEY` | Yes, for the AI chat | — | Groq Cloud key. The REST API and the form work without it. |
+| `GROQ_MODEL` | No | `openai/gpt-oss-20b` | Groq model for the agent and its tools. Must support tool calling. |
+| `DATABASE_URL` | No | `sqlite:///./crm_hcp.db` | Any SQLAlchemy URL. For MySQL: `mysql+pymysql://user:pw@localhost:3306/crm_hcp` |
+| `CORS_ORIGINS` | No | localhost dev ports | Comma-separated list of allowed origins. |
+| `LOG_LEVEL` | No | `INFO` | Python logging level. |
+
+### `frontend/.env`
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `VITE_API_BASE_URL` | `/api` | Backend base URL. Leave as `/api` to use the dev proxy; set a full URL when the backend is elsewhere. |
+
+> Groq retires models from time to time. If the chat starts returning
+> `model_decommissioned`, pick a current tool-calling model from
+> [console.groq.com/docs/models](https://console.groq.com/docs/models) and set
+> `GROQ_MODEL` — no code change needed.
+
+### Using MySQL instead of SQLite
+
+```sql
+CREATE DATABASE crm_hcp;
 ```
 
-## 🧠 LangGraph Agent Architecture
-
-The agent uses a **StateGraph** with the following flow:
-
-```
-START → Agent Node → (tool_call?) → Tool Node → Agent Node → ... → END
+```bash
+# backend/.env
+DATABASE_URL=mysql+pymysql://root:yourpassword@localhost:3306/crm_hcp
 ```
 
-- **Agent Node**: Invokes Groq LLM (gemma2-9b-it) with system prompt and conversation history
-- **Tool Node**: Executes the selected tool(s) and returns results to the agent
-- **Conditional Edge**: Routes to tool execution if LLM requests a tool, otherwise ends
-- **Memory**: `MemorySaver` checkpointer maintains conversation state across turns
+Tables are created on startup. `PyMySQL` is already in `requirements.txt`.
 
-### Tool Details
+---
 
-| Tool | Purpose | Key Logic |
-|------|---------|-----------|
-| `log_interaction` | Log new HCP interaction | Extracts entities from natural language, finds/creates HCP, persists to DB |
-| `edit_interaction` | Modify existing interaction | Accepts ID + fields to update, tracks before/after changes |
-| `suggest_followups` | AI follow-up suggestions | Analyzes interaction context (sentiment, topics) and generates 5 actions |
-| `get_hcp_insights` | HCP profile + analytics | Aggregates interaction history, computes engagement score |
-| `search_hcp` | Search HCP database | Fuzzy search across name, specialty, institution, territory |
+## The LangGraph agent
 
-## 🎨 UI Design
+The agent is a `StateGraph` with two nodes:
 
-The interface features a **split-panel layout**:
-- **Left Panel**: Structured form with HCP autocomplete, date/time pickers, sentiment selector, voice note capture, and AI-suggested follow-ups
-- **Right Panel**: Conversational AI chat for natural language interaction logging
-- **Bottom**: Interaction history grid with animated cards
+```
+START → agent ──(tool calls?)──► tools ──► agent ──► END
+```
 
-Design highlights:
-- Dark glassmorphism theme
-- Google Inter typography
-- Micro-animations (fade-in, slide, pulse)
-- Sentiment emoji indicators (😊 / 😐 / 😞)
-- Responsive layout with mobile support
+- **agent** — calls the Groq model with a system prompt that is rebuilt on every
+  request so it always carries today's date, plus the conversation history.
+- **tools** — runs whichever tools the model asked for and feeds the results back.
+- **MemorySaver** keeps each `session_id`'s conversation across turns.
 
-## 📝 API Endpoints
+### Tools
+
+| Tool | What it does | Example message |
+|------|--------------|-----------------|
+| `log_interaction` | Saves a new interaction; matches or confirms the doctor first | *"Met Dr. Sharma today, discussed CardioMax Phase III data, she was very receptive"* |
+| `edit_interaction` | Updates an existing record and reports before/after | *"Update interaction 2 — change sentiment to Negative"* |
+| `suggest_followups` | LLM-generated follow-up actions for an interaction | *"Suggest follow-up actions for interaction 1"* |
+| `get_hcp_insights` | Profile, engagement score and sentiment breakdown | *"Show insights for Dr. Rajesh Mehta"* |
+| `search_hcp` | Searches by name, specialty, institution or territory | *"Search the CRM for HCPs in the Delhi NCR territory"* |
+| `get_hcp_history` | Lists every past interaction with one doctor | *"Show me my interaction history with Dr. Priya Sharma"* |
+| `analyze_hcp_sentiment` | Sentiment trend over time plus a recommended approach | *"How is Dr. Priya Sharma responding to our product overall?"* |
+
+When a tool returns `needs_clarification` or `needs_confirmation`, the agent asks
+the rep instead of writing to the database.
+
+---
+
+## API endpoints
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| POST | `/api/chat` | Send message to AI agent |
-| GET | `/api/interactions` | List all interactions |
-| POST | `/api/interactions` | Create interaction |
-| PUT | `/api/interactions/{id}` | Update interaction |
-| DELETE | `/api/interactions/{id}` | Delete interaction |
-| GET | `/api/hcps` | List/search HCPs |
-| GET | `/api/hcps/{id}` | Get HCP details |
+| GET | `/api/health` | Status, configured model, database dialect, whether the agent is ready |
+| GET | `/api/hcps` | List or search HCPs (`search`, `specialty`, `territory`) |
+| POST | `/api/hcps` | Create an HCP (409 if the name already exists) |
+| GET | `/api/hcps/{id}` | One HCP |
+| GET | `/api/interactions` | List interactions (`hcp_id`, `interaction_type`, `limit` 1–200) |
+| GET | `/api/interactions/{id}` | One interaction, with its HCP |
+| POST | `/api/interactions` | Create an interaction → 201 |
+| PUT | `/api/interactions/{id}` | Update the fields sent |
+| DELETE | `/api/interactions/{id}` | Delete an interaction |
+| POST | `/api/interactions/suggestions` | Follow-ups for a saved interaction or a draft |
+| POST | `/api/chat` | Send a message to the AI agent |
 
-## 🔑 Environment Variables
+Validation: dates must be `YYYY-MM-DD`, times `HH:MM`, interaction type one of
+Meeting / Phone Call / Email / Video Call / Conference, sentiment one of
+Positive / Neutral / Negative. Invalid input gets a 422 naming the field.
+A missing Groq key gives 503; an agent failure gives 502.
 
-| Variable | Description | Required |
-|----------|-------------|----------|
-| `GROQ_API_KEY` | Groq Cloud API key | Yes |
-| `DATABASE_URL` | Database connection string | No (defaults to SQLite) |
+---
 
-## License
+## Tests
 
-This project was built as part of an assignment for Unstop/Round 1 Interview.
+```bash
+cd backend
+venv\Scripts\activate
+pytest                 # 112 tests
+```
+
+```bash
+cd frontend
+npm test               # 28 tests
+```
+
+Backend tests run against a throwaway SQLite database in a temp directory —
+`backend/crm_hcp.db` is never touched. Every LLM call is mocked, so the suite
+needs no Groq key and makes no network request.
+
+---
+
+## Project structure
+
+```
+├── backend/
+│   ├── main.py                  # FastAPI app, CORS, /api/health
+│   ├── database.py              # Engine for SQLite or MySQL, from DATABASE_URL
+│   ├── models.py                # SQLAlchemy models: HCP, Interaction, Product
+│   ├── schemas.py               # Pydantic schemas and all input validation
+│   ├── seed.py                  # Sample data
+│   ├── requirements.txt         # Pinned dependencies
+│   ├── pytest.ini
+│   ├── agent/
+│   │   ├── graph.py             # LangGraph StateGraph and the system prompt
+│   │   ├── tools.py             # The 7 agent tools
+│   │   ├── llm.py               # Groq client, GROQ_MODEL, safe completions
+│   │   └── hcp_matching.py      # Tiered doctor-name matching
+│   ├── routers/
+│   │   ├── chat.py              # POST /api/chat
+│   │   ├── interactions.py      # Interaction CRUD + suggestions
+│   │   └── hcps.py              # HCP list, search, create, get
+│   └── tests/                   # pytest suite
+│
+├── frontend/
+│   ├── index.html
+│   ├── vite.config.js           # Dev proxy and Vitest config
+│   └── src/
+│       ├── main.jsx
+│       ├── App.jsx
+│       ├── index.css            # Design tokens and global styles
+│       ├── api/client.js        # The single Axios client
+│       ├── app/store.js         # Redux store
+│       ├── features/
+│       │   ├── interaction/     # Form, list and suggestions state
+│       │   ├── chat/            # Chat state
+│       │   └── health/          # Backend/agent status
+│       ├── components/          # LogInteractionScreen, InteractionForm,
+│       │                        # ChatPanel, SentimentSelector, InteractionHistory
+│       └── test/                # Vitest setup and helpers
+│
+└── docs/PROJECT_EXPLAINED.md    # Beginner-friendly walkthrough
+```
+
+---
+
+## Author
+
+Abhinav Kante — built as an assignment project.
