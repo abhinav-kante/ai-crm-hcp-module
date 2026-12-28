@@ -8,7 +8,7 @@ every caller - the form, the chat agent and the API docs alike.
 from datetime import datetime, date as date_type
 from typing import Optional, List
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # The interaction types the UI offers. Anything else is rejected rather than
 # quietly stored, which would make filtering by type unreliable.
@@ -89,8 +89,7 @@ class HCPResponse(HCPBase):
     id: int
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # ---- Interaction Schemas ----
@@ -191,8 +190,7 @@ class InteractionResponse(InteractionFields):
     created_at: datetime
     updated_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class InteractionWithHCP(InteractionResponse):
@@ -251,5 +249,4 @@ class ProductResponse(BaseModel):
     category: Optional[str] = None
     description: Optional[str] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
