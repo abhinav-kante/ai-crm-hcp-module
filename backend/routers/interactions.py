@@ -5,9 +5,16 @@ Interactions router - CRUD endpoints for HCP interactions.
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session, joinedload
 from typing import Optional, List
+from agent.tools import generate_followups, static_followups
 from database import get_db
 from models import Interaction, HCP, utcnow
-from schemas import InteractionCreate, InteractionUpdate, InteractionWithHCP
+from schemas import (
+    InteractionCreate,
+    InteractionUpdate,
+    InteractionWithHCP,
+    SuggestionsRequest,
+    SuggestionsResponse,
+)
 
 router = APIRouter(prefix="/api/interactions", tags=["Interactions"])
 
@@ -33,6 +40,73 @@ async def list_interactions(
         query = query.filter(Interaction.interaction_type == interaction_type)
 
     return query.order_by(Interaction.created_at.desc()).limit(limit).all()
+
+
+@router.post("/suggestions", response_model=SuggestionsResponse)
+async def suggest_followups_for_draft(
+    data: SuggestionsRequest, db: Session = Depends(get_db)
+):
+    """Suggest follow-up actions for an interaction, saved or still being typed.
+
+    The form uses this to fill its "AI Suggested Follow-ups" chips with
+    advice about the interaction actually in front of the rep. Pass an
+    ``interaction_id`` for a saved record, or the draft fields for one that
+    has not been saved yet.
+
+    Declared before ``/{interaction_id}`` so the literal path wins.
+    """
+    context = {}
+
+    if data.interaction_id is not None:
+        interaction = (
+            db.query(Interaction)
+            .options(joinedload(Interaction.hcp))
+            .filter(Interaction.id == data.interaction_id)
+            .first()
+        )
+        if not interaction:
+            raise HTTPException(
+                status_code=404, detail=f"Interaction #{data.interaction_id} not found"
+            )
+        context = {
+            "hcp_name": interaction.hcp.name if interaction.hcp else None,
+            "hcp_specialty": interaction.hcp.specialty if interaction.hcp else None,
+            "interaction_type": interaction.interaction_type,
+            "date": interaction.date,
+            "topics": interaction.topics_discussed,
+            "sentiment": interaction.sentiment,
+            "outcomes": interaction.outcomes,
+        }
+    else:
+        hcp = (
+            db.query(HCP).filter(HCP.id == data.hcp_id).first()
+            if data.hcp_id
+            else None
+        )
+        context = {
+            "hcp_name": hcp.name if hcp else None,
+            "hcp_specialty": hcp.specialty if hcp else None,
+            "interaction_type": data.interaction_type,
+            "topics": data.topics_discussed,
+            "sentiment": data.sentiment,
+            "outcomes": data.outcomes,
+        }
+
+    context = {k: v for k, v in context.items() if v}
+
+    if not context.get("topics") and not context.get("outcomes"):
+        raise HTTPException(
+            status_code=422,
+            detail="Add what was discussed, or the outcomes, before asking for suggestions.",
+        )
+
+    suggestions = generate_followups(context)
+    source = "llm"
+    if suggestions is None:
+        suggestions = static_followups(context)
+        source = "fallback"
+
+    return SuggestionsResponse(suggestions=suggestions, source=source)
 
 
 @router.get("/{interaction_id}", response_model=InteractionWithHCP)

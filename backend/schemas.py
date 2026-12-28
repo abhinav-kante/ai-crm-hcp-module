@@ -199,6 +199,25 @@ class InteractionWithHCP(InteractionResponse):
     hcp: Optional[HCPResponse] = None
 
 
+# ---- Follow-up Suggestion Schemas ----
+
+class SuggestionsRequest(BaseModel):
+    """Ask for follow-up suggestions for a saved interaction or a draft."""
+
+    interaction_id: Optional[int] = Field(default=None, gt=0)
+    hcp_id: Optional[int] = Field(default=None, gt=0)
+    interaction_type: Optional[str] = None
+    topics_discussed: Optional[str] = None
+    sentiment: Optional[str] = None
+    outcomes: Optional[str] = None
+
+
+class SuggestionsResponse(BaseModel):
+    suggestions: List[str]
+    # "llm" when the model generated them, "fallback" when it was unavailable.
+    source: str
+
+
 # ---- Chat Schemas ----
 
 class ChatRequest(BaseModel):

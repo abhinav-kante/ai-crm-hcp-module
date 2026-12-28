@@ -1,10 +1,26 @@
 import { useDispatch, useSelector } from 'react-redux';
-import { setSelectedInteraction } from '../features/interaction/interactionSlice';
+import {
+  setSelectedInteraction,
+  deleteInteraction,
+} from '../features/interaction/interactionSlice';
 import './InteractionHistory.css';
 
 const InteractionHistory = () => {
   const dispatch = useDispatch();
   const { interactions, loading } = useSelector((state) => state.interaction);
+
+  /** Delete a record, after an explicit confirmation naming what goes. */
+  const handleDelete = (event, interaction) => {
+    // The whole card opens the record for editing; keep that from firing.
+    event.stopPropagation();
+
+    const who = interaction.hcp?.name || `HCP #${interaction.hcp_id}`;
+    const confirmed = window.confirm(
+      `Delete interaction #${interaction.id} with ${who} on ${interaction.date}?\n\n` +
+        'This cannot be undone.'
+    );
+    if (confirmed) dispatch(deleteInteraction(interaction.id));
+  };
 
   const getSentimentColor = (sentiment) => {
     switch (sentiment) {
@@ -108,7 +124,23 @@ const InteractionHistory = () => {
 
             <div className="history-card__footer">
               <span className="card-id">#{interaction.id}</span>
-              <button className="card-edit-btn">Edit</button>
+              <div className="card-actions">
+                <button
+                  type="button"
+                  className="card-edit-btn"
+                  onClick={() => dispatch(setSelectedInteraction(interaction))}
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  className="card-delete-btn"
+                  onClick={(event) => handleDelete(event, interaction)}
+                  aria-label={`Delete interaction #${interaction.id}`}
+                >
+                  Delete
+                </button>
+              </div>
             </div>
           </div>
         ))}

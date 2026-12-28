@@ -174,6 +174,41 @@
   margin-bottom: var(--space-md);
 }
 
+/* Generate / Regenerate control, pushed to the right of the label. */
+.ai-suggestions__refresh {
+  margin-left: auto;
+  background: transparent;
+  border: 1px solid var(--accent-secondary);
+  color: var(--accent-secondary);
+  border-radius: var(--radius-md);
+  padding: 2px var(--space-sm);
+  font-size: var(--font-xs);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.ai-suggestions__refresh:hover:not(:disabled) {
+  background: rgba(124, 138, 255, 0.12);
+}
+
+.ai-suggestions__refresh:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ai-suggestions__empty,
+.ai-suggestions__note {
+  font-size: var(--font-xs);
+  color: var(--text-muted);
+  margin: 0;
+}
+
+.ai-suggestions__note {
+  margin-top: var(--space-sm);
+  font-style: italic;
+}
+
 .ai-suggestions__list {
   display: flex;
   flex-direction: column;

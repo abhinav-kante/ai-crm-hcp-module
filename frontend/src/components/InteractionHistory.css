@@ -168,6 +168,28 @@
   color: white;
 }
 
+.card-actions {
+  display: flex;
+  gap: var(--space-sm);
+}
+
+.card-delete-btn {
+  padding: var(--space-xs) var(--space-md);
+  background: transparent;
+  color: var(--danger);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-xs);
+  font-weight: 600;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.card-delete-btn:hover {
+  background: var(--danger);
+  color: white;
+}
+
 @media (max-width: 640px) {
   .history__grid {
     grid-template-columns: 1fr;

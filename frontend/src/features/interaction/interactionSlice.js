@@ -39,6 +39,35 @@ export const updateInteraction = createAsyncThunk(
   }
 );
 
+export const deleteInteraction = createAsyncThunk(
+  'interaction/delete',
+  async (id, { rejectWithValue }) => {
+    try {
+      await apiClient.delete(`/interactions/${id}`);
+      return id;
+    } catch (error) {
+      return rejectWithValue(errorMessage(error, 'Failed to delete interaction'));
+    }
+  }
+);
+
+/**
+ * Ask the backend for follow-up suggestions about this interaction.
+ * Pass { interaction_id } for a saved record, or the draft fields for one
+ * still being filled in.
+ */
+export const fetchSuggestions = createAsyncThunk(
+  'interaction/fetchSuggestions',
+  async (payload, { rejectWithValue }) => {
+    try {
+      const response = await apiClient.post('/interactions/suggestions', payload);
+      return response.data;
+    } catch (error) {
+      return rejectWithValue(errorMessage(error, 'Could not generate suggestions'));
+    }
+  }
+);
+
 export const fetchHCPs = createAsyncThunk(
   'interaction/fetchHCPs',
   async (search = '', { rejectWithValue }) => {
@@ -100,6 +129,9 @@ const interactionSlice = createSlice({
     error: null,
     successMessage: null,
     selectedInteraction: null,
+    suggestions: [],
+    suggestionsLoading: false,
+    suggestionsSource: null,
   },
   reducers: {
     setFormField: (state, action) => {
@@ -126,9 +158,14 @@ const interactionSlice = createSlice({
       state.selectedInteraction = null;
       state.successMessage = null;
       state.error = null;
+      state.suggestions = [];
+      state.suggestionsSource = null;
     },
     setSelectedInteraction: (state, action) => {
       state.selectedInteraction = action.payload;
+      // Suggestions belong to one interaction; drop the previous set.
+      state.suggestions = [];
+      state.suggestionsSource = null;
       if (action.payload) {
         state.formData = {
           hcp_id: action.payload.hcp_id,
@@ -195,6 +232,36 @@ const interactionSlice = createSlice({
       })
       .addCase(updateInteraction.rejected, (state, action) => {
         state.loading = false;
+        state.error = action.payload;
+      })
+      // Delete interaction
+      .addCase(deleteInteraction.pending, (state) => { state.loading = true; state.error = null; })
+      .addCase(deleteInteraction.fulfilled, (state, action) => {
+        state.loading = false;
+        state.interactions = state.interactions.filter((i) => i.id !== action.payload);
+        state.successMessage = 'Interaction deleted.';
+        // If the deleted record was open for editing, leave edit mode.
+        if (state.selectedInteraction?.id === action.payload) {
+          state.selectedInteraction = null;
+          state.formData = blankForm();
+        }
+      })
+      .addCase(deleteInteraction.rejected, (state, action) => {
+        state.loading = false;
+        state.error = action.payload;
+      })
+      // Follow-up suggestions
+      .addCase(fetchSuggestions.pending, (state) => {
+        state.suggestionsLoading = true;
+      })
+      .addCase(fetchSuggestions.fulfilled, (state, action) => {
+        state.suggestionsLoading = false;
+        state.suggestions = action.payload.suggestions || [];
+        state.suggestionsSource = action.payload.source || null;
+      })
+      .addCase(fetchSuggestions.rejected, (state, action) => {
+        state.suggestionsLoading = false;
+        state.suggestions = [];
         state.error = action.payload;
       })
       // Fetch HCPs
