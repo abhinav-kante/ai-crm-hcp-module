@@ -1,25 +1,66 @@
 """
 LangGraph Agent Tools for HCP CRM System.
-Defines 5 tools used by the AI agent for managing HCP interactions:
+Defines 7 tools used by the AI agent for managing HCP interactions:
 1. log_interaction - Log a new HCP interaction
 2. edit_interaction - Edit an existing interaction
 3. suggest_followups - Get AI-powered follow-up suggestions
 4. get_hcp_insights - Get HCP profile and interaction history insights
 5. search_hcp - Search HCPs by name, specialty, or institution
+6. get_hcp_history - List every past interaction with one HCP
+7. analyze_hcp_sentiment - Analyse an HCP's sentiment trend over time
+
+Tools that call the LLM always degrade to a deterministic result rather than
+failing, so a Groq outage cannot stop a rep from reading their own data.
 """
 
 import json
-from datetime import datetime
+import logging
+from datetime import datetime, timezone
 from typing import Optional
 from langchain_core.tools import tool
 from sqlalchemy import or_
 from database import SessionLocal
 from models import HCP, Interaction, Product
+from agent.hcp_matching import describe_hcp, find_hcps_by_name
+from agent.llm import complete
+
+logger = logging.getLogger(__name__)
 
 
 def get_db_session():
     """Get a fresh database session for tool usage."""
     return SessionLocal()
+
+
+def _utcnow():
+    """Current UTC time, without the deprecated ``datetime.utcnow()``."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def summarize_interaction(
+    hcp_name: str,
+    interaction_type: str,
+    date: str,
+    topics_discussed: str,
+    sentiment: Optional[str] = None,
+    outcomes: Optional[str] = None,
+) -> str:
+    """One or two sentences summarising an interaction.
+
+    Asks the LLM, and falls back to a plain restatement of the fields if the
+    call fails, so ``ai_summary`` is never empty.
+    """
+    fallback = (
+        f"{interaction_type} with {hcp_name} on {date}. Topics: {topics_discussed}"
+    )
+    prompt = (
+        "Summarise this pharmaceutical field-rep interaction in at most two "
+        "sentences, for the rep's own records. Plain prose, no preamble.\n\n"
+        f"HCP: {hcp_name}\nType: {interaction_type}\nDate: {date}\n"
+        f"Topics: {topics_discussed}\nSentiment: {sentiment or 'not stated'}\n"
+        f"Outcomes: {outcomes or 'not stated'}"
+    )
+    return complete(prompt, temperature=0.3, max_tokens=200) or fallback
 
 
 @tool
@@ -34,11 +75,21 @@ def log_interaction(
     materials_shared: Optional[str] = None,
     samples_distributed: Optional[str] = None,
     outcomes: Optional[str] = None,
-    follow_up_actions: Optional[str] = None
+    follow_up_actions: Optional[str] = None,
+    hcp_id: Optional[int] = None,
+    create_new_hcp: Optional[bool] = False
 ) -> str:
     """Log a new interaction with a Healthcare Professional (HCP).
     Use this tool when the user wants to record a meeting, call, email, or any interaction with a doctor/HCP.
-    
+
+    If several HCPs match the name, this tool does NOT guess: it returns
+    status "needs_clarification" with the candidates. Ask the user which one
+    they meant and call the tool again with hcp_id set to their choice.
+
+    If no HCP matches, the tool returns status "needs_confirmation" instead of
+    silently creating a duplicate doctor. Ask the user to confirm that this is
+    a new doctor, then call the tool again with create_new_hcp=True.
+
     Args:
         hcp_name: Full name of the HCP (e.g., "Dr. Priya Sharma")
         interaction_type: Type of interaction - Meeting, Phone Call, Email, Video Call, or Conference
@@ -51,24 +102,55 @@ def log_interaction(
         samples_distributed: Product samples given to HCP (optional)
         outcomes: Key outcomes or agreements from the interaction (optional)
         follow_up_actions: Planned follow-up steps (optional)
-    
+        hcp_id: Exact HCP id, once the user has picked from a candidate list (optional)
+        create_new_hcp: Set to True only after the user confirms the doctor is new (optional)
+
     Returns:
         Confirmation message with the logged interaction details.
     """
     db = get_db_session()
     try:
-        # Find the HCP by name (fuzzy match)
-        hcp = db.query(HCP).filter(HCP.name.ilike(f"%{hcp_name}%")).first()
-        
-        if not hcp:
-            # Create a new HCP if not found
-            hcp = HCP(name=hcp_name, specialty="General")
-            db.add(hcp)
-            db.commit()
-            db.refresh(hcp)
-            hcp_status = f"New HCP profile created for '{hcp_name}'."
+        if hcp_id is not None:
+            hcp = db.query(HCP).filter(HCP.id == hcp_id).first()
+            if not hcp:
+                return json.dumps({
+                    "status": "error",
+                    "message": f"No HCP with id {hcp_id} exists."
+                })
+            hcp_status = f"Using HCP #{hcp.id}: {hcp.name}."
         else:
-            hcp_status = f"Found existing HCP: {hcp.name} ({hcp.specialty} at {hcp.institution})."
+            matches = find_hcps_by_name(db, hcp_name)
+
+            if len(matches) > 1:
+                return json.dumps({
+                    "status": "needs_clarification",
+                    "message": (
+                        f"{len(matches)} doctors match '{hcp_name}'. Ask the user which "
+                        f"one they mean, then call log_interaction again with hcp_id."
+                    ),
+                    "candidates": [describe_hcp(h) for h in matches],
+                })
+
+            if not matches:
+                if not create_new_hcp:
+                    return json.dumps({
+                        "status": "needs_confirmation",
+                        "message": (
+                            f"No existing doctor matches '{hcp_name}'. Ask the user to "
+                            f"confirm that '{hcp_name}' is a new HCP, then call "
+                            f"log_interaction again with create_new_hcp=True. "
+                            f"Do not log the interaction until they confirm."
+                        ),
+                        "hcp_name": hcp_name,
+                    })
+                hcp = HCP(name=hcp_name, specialty="General")
+                db.add(hcp)
+                db.commit()
+                db.refresh(hcp)
+                hcp_status = f"New HCP profile created for '{hcp_name}'."
+            else:
+                hcp = matches[0]
+                hcp_status = f"Found existing HCP: {hcp.name} ({hcp.specialty} at {hcp.institution})."
 
         # Create the interaction
         interaction = Interaction(
@@ -83,7 +165,14 @@ def log_interaction(
             sentiment=sentiment,
             outcomes=outcomes,
             follow_up_actions=follow_up_actions,
-            ai_summary=f"Interaction logged via AI: {interaction_type} with {hcp.name} on {date}. Topics: {topics_discussed}",
+            ai_summary=summarize_interaction(
+                hcp_name=hcp.name,
+                interaction_type=interaction_type,
+                date=date,
+                topics_discussed=topics_discussed,
+                sentiment=sentiment,
+                outcomes=outcomes,
+            ),
         )
         db.add(interaction)
         db.commit()
@@ -176,7 +265,7 @@ def edit_interaction(
         if not updated_fields:
             return json.dumps({"status": "info", "message": "No fields to update were provided."})
 
-        interaction.updated_at = datetime.utcnow()
+        interaction.updated_at = _utcnow()
         db.commit()
 
         hcp = db.query(HCP).filter(HCP.id == interaction.hcp_id).first()
@@ -193,6 +282,82 @@ def edit_interaction(
         return json.dumps({"status": "error", "message": f"Failed to edit interaction: {str(e)}"})
     finally:
         db.close()
+
+
+def static_followups(context: dict) -> list:
+    """Deterministic follow-up suggestions, used when the LLM is unavailable.
+
+    Keyed off the interaction's sentiment so the advice at least matches how
+    the meeting went.
+    """
+    who = context.get("hcp_name") or "the HCP"
+    specialty = context.get("hcp_specialty") or "the same"
+    sentiment = (context.get("sentiment") or "").strip().title()
+
+    if sentiment == "Positive":
+        return [
+            f"Schedule a follow-up meeting within 2 weeks to maintain momentum with {who}",
+            "Share latest clinical trial publications via email",
+            f"Consider inviting {who} to the upcoming advisory board meeting",
+            "Prepare case study materials relevant to their specialty",
+            "Send a thank-you note summarising the key discussion points",
+        ]
+    if sentiment == "Negative":
+        return [
+            f"Address the concerns raised by {who} with supporting data",
+            "Prepare a detailed FAQ document addressing common objections",
+            "Schedule a call with the medical affairs team to provide clinical support",
+            "Offer a peer-to-peer discussion with a KOL in the same specialty",
+            "Review the competitive landscape and prepare differentiation materials",
+        ]
+    return [
+        f"Follow up with {who} within 1 week to continue engagement",
+        "Share relevant clinical data or product information",
+        "Invite them to an upcoming medical education event or webinar",
+        f"Connect them with a {specialty} KOL for a peer discussion",
+        "Provide patient outcome data and real-world evidence",
+    ]
+
+
+def generate_followups(context: dict) -> Optional[list]:
+    """Ask the LLM for follow-ups grounded in this specific interaction.
+
+    Returns None - never raises - when the LLM is unavailable or its reply
+    cannot be parsed, so the caller can fall back to ``static_followups``.
+    """
+    prompt = (
+        "You are a pharmaceutical field-rep assistant. Based only on the "
+        "interaction below, suggest 3 to 5 specific, actionable follow-up "
+        "tasks for the rep. Each task must refer to something concrete from "
+        "the interaction, not generic advice. Reply with a JSON array of "
+        "strings and nothing else.\n\n"
+        f"Interaction:\n{json.dumps(context, indent=2, default=str)}"
+    )
+
+    raw = complete(prompt, temperature=0.4, max_tokens=512)
+    if not raw:
+        return None
+
+    # Models sometimes wrap JSON in a markdown fence.
+    text = raw.strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:]
+        text = text.strip()
+
+    start, end = text.find("["), text.rfind("]")
+    if start == -1 or end == -1 or end <= start:
+        return None
+
+    try:
+        parsed = json.loads(text[start:end + 1])
+    except json.JSONDecodeError:
+        logger.warning("Could not parse follow-up suggestions from the LLM reply")
+        return None
+
+    suggestions = [str(s).strip() for s in parsed if str(s).strip()]
+    return suggestions[:5] or None
 
 
 @tool
@@ -229,7 +394,17 @@ def suggest_followups(
                     "date": interaction.date,
                 }
         elif hcp_name:
-            hcp = db.query(HCP).filter(HCP.name.ilike(f"%{hcp_name}%")).first()
+            matches = find_hcps_by_name(db, hcp_name)
+            if len(matches) > 1:
+                return json.dumps({
+                    "status": "needs_clarification",
+                    "message": (
+                        f"{len(matches)} doctors match '{hcp_name}'. Ask the user which "
+                        f"one they mean before suggesting follow-ups."
+                    ),
+                    "candidates": [describe_hcp(h) for h in matches],
+                })
+            hcp = matches[0] if matches else None
             if hcp:
                 latest_interaction = (
                     db.query(Interaction)
@@ -244,46 +419,34 @@ def suggest_followups(
                     "tier": hcp.tier,
                 }
                 if latest_interaction:
+                    # Note the key names: the sentiment-aware fallback reads
+                    # "sentiment", so writing "last_sentiment" here used to
+                    # make every suggestion fall through to the neutral list.
                     context_info.update({
-                        "last_interaction_type": latest_interaction.interaction_type,
-                        "last_topics": latest_interaction.topics_discussed,
-                        "last_sentiment": latest_interaction.sentiment,
-                        "last_outcomes": latest_interaction.outcomes,
-                        "last_date": latest_interaction.date,
+                        "interaction_type": latest_interaction.interaction_type,
+                        "topics": latest_interaction.topics_discussed,
+                        "sentiment": latest_interaction.sentiment,
+                        "outcomes": latest_interaction.outcomes,
+                        "date": latest_interaction.date,
                     })
 
-        # Generate suggestions based on context
-        suggestions = []
-        
-        if context_info.get("sentiment") == "Positive":
-            suggestions.extend([
-                f"Schedule a follow-up meeting within 2 weeks to maintain momentum with {context_info.get('hcp_name', 'the HCP')}",
-                "Share latest clinical trial publications via email",
-                f"Consider inviting {context_info.get('hcp_name', 'the HCP')} to upcoming advisory board meeting",
-                "Prepare case study materials relevant to their specialty",
-                "Send thank-you note with summary of key discussion points"
-            ])
-        elif context_info.get("sentiment") == "Negative":
-            suggestions.extend([
-                f"Address concerns raised by {context_info.get('hcp_name', 'the HCP')} with supporting data",
-                "Prepare a detailed FAQ document addressing common objections",
-                "Schedule a call with medical affairs team to provide clinical support",
-                "Offer a peer-to-peer discussion with a KOL in the same specialty",
-                "Review competitive landscape and prepare differentiation materials"
-            ])
-        else:
-            suggestions.extend([
-                f"Follow up with {context_info.get('hcp_name', 'the HCP')} within 1 week to continue engagement",
-                "Share relevant clinical data or product information",
-                "Invite to upcoming medical education event or webinar",
-                f"Connect with {context_info.get('hcp_specialty', 'specialty')} KOL for peer discussion",
-                "Provide patient outcome data and real-world evidence"
-            ])
+        if not context_info:
+            target = f"interaction #{interaction_id}" if interaction_id else f"'{hcp_name}'"
+            return json.dumps({
+                "status": "error",
+                "message": f"No interaction context found for {target}.",
+            })
+
+        suggestions = generate_followups(context_info)
+        source = "llm" if suggestions is not None else "fallback"
+        if suggestions is None:
+            suggestions = static_followups(context_info)
 
         return json.dumps({
             "status": "success",
             "hcp_context": context_info,
             "suggestions": suggestions,
+            "source": source,
             "message": f"📋 Generated {len(suggestions)} follow-up suggestions based on interaction context."
         })
     except Exception as e:
@@ -305,10 +468,21 @@ def get_hcp_insights(hcp_name: str) -> str:
     """
     db = get_db_session()
     try:
-        hcp = db.query(HCP).filter(HCP.name.ilike(f"%{hcp_name}%")).first()
-        
-        if not hcp:
+        matches = find_hcps_by_name(db, hcp_name)
+
+        if not matches:
             return json.dumps({"status": "error", "message": f"No HCP found matching '{hcp_name}'."})
+
+        if len(matches) > 1:
+            return json.dumps({
+                "status": "needs_clarification",
+                "message": (
+                    f"{len(matches)} doctors match '{hcp_name}'. Ask the user which one they mean."
+                ),
+                "candidates": [describe_hcp(h) for h in matches],
+            })
+
+        hcp = matches[0]
 
         # Get all interactions for this HCP
         interactions = (
@@ -436,5 +610,229 @@ def search_hcp(
         db.close()
 
 
+@tool
+def get_hcp_history(hcp_name: str, limit: Optional[int] = 20) -> str:
+    """Retrieve all past interactions logged with one Healthcare Professional.
+    Use this when the user asks to see their history with a doctor, e.g.
+    "Show me my interaction history with Dr. Kapoor". This is a pure database
+    lookup - no analysis, just the records.
+
+    Args:
+        hcp_name: Full or partial name of the HCP
+        limit: Maximum number of interactions to return, newest first (default 20)
+
+    Returns:
+        The HCP's profile and their interactions, newest first.
+    """
+    db = get_db_session()
+    try:
+        matches = find_hcps_by_name(db, hcp_name)
+
+        if not matches:
+            return json.dumps({
+                "status": "error",
+                "message": f"No HCP found matching '{hcp_name}'.",
+            })
+
+        if len(matches) > 1:
+            return json.dumps({
+                "status": "needs_clarification",
+                "message": (
+                    f"{len(matches)} doctors match '{hcp_name}'. Ask the user which one they mean."
+                ),
+                "candidates": [describe_hcp(h) for h in matches],
+            })
+
+        hcp = matches[0]
+        capped = max(1, min(int(limit or 20), 100))
+        interactions = (
+            db.query(Interaction)
+            .filter(Interaction.hcp_id == hcp.id)
+            .order_by(Interaction.date.desc(), Interaction.id.desc())
+            .limit(capped)
+            .all()
+        )
+
+        history = [
+            {
+                "id": i.id,
+                "type": i.interaction_type,
+                "date": i.date,
+                "time": i.time,
+                "attendees": i.attendees,
+                "topics": i.topics_discussed,
+                "materials_shared": i.materials_shared,
+                "samples_distributed": i.samples_distributed,
+                "sentiment": i.sentiment,
+                "outcomes": i.outcomes,
+                "follow_up_actions": i.follow_up_actions,
+            }
+            for i in interactions
+        ]
+
+        return json.dumps({
+            "status": "success",
+            "hcp": describe_hcp(hcp),
+            "total_interactions": len(history),
+            "interactions": history,
+            "message": (
+                f"📁 {len(history)} interaction(s) found for {hcp.name}."
+                if history
+                else f"No interactions have been logged with {hcp.name} yet."
+            ),
+        })
+    except Exception as e:
+        logger.exception("get_hcp_history failed")
+        return json.dumps({"status": "error", "message": f"Failed to get history: {str(e)}"})
+    finally:
+        db.close()
+
+
+@tool
+def analyze_hcp_sentiment(hcp_name: str) -> str:
+    """Analyse how an HCP's sentiment has changed across all their interactions.
+    Use this when the user asks how a doctor is responding overall, e.g.
+    "How is Dr. Mehta responding to our product?". Reports a trend of
+    improving, stable or declining, and recommends an approach for the next visit.
+
+    Args:
+        hcp_name: Full or partial name of the HCP
+
+    Returns:
+        Sentiment counts, the trend over time, and a recommended approach.
+    """
+    db = get_db_session()
+    try:
+        matches = find_hcps_by_name(db, hcp_name)
+
+        if not matches:
+            return json.dumps({
+                "status": "error",
+                "message": f"No HCP found matching '{hcp_name}'.",
+            })
+
+        if len(matches) > 1:
+            return json.dumps({
+                "status": "needs_clarification",
+                "message": (
+                    f"{len(matches)} doctors match '{hcp_name}'. Ask the user which one they mean."
+                ),
+                "candidates": [describe_hcp(h) for h in matches],
+            })
+
+        hcp = matches[0]
+        interactions = (
+            db.query(Interaction)
+            .filter(Interaction.hcp_id == hcp.id)
+            .order_by(Interaction.date.asc(), Interaction.id.asc())
+            .all()
+        )
+
+        if not interactions:
+            return json.dumps({
+                "status": "info",
+                "hcp": describe_hcp(hcp),
+                "message": (
+                    f"No interactions logged with {hcp.name} yet, so there is no "
+                    f"sentiment trend to analyse."
+                ),
+            })
+
+        counts = {"Positive": 0, "Neutral": 0, "Negative": 0}
+        for i in interactions:
+            if i.sentiment in counts:
+                counts[i.sentiment] += 1
+
+        timeline = [
+            {"date": i.date, "sentiment": i.sentiment, "topics": i.topics_discussed}
+            for i in interactions
+        ]
+        trend = _sentiment_trend([i.sentiment for i in interactions])
+
+        analysis = complete(
+            "You advise pharmaceutical field reps. Given this doctor's "
+            "interaction history, state in 2-3 sentences how their sentiment "
+            "has developed and recommend one concrete approach for the next "
+            "visit. Plain prose, no preamble.\n\n"
+            f"Doctor: {hcp.name} ({hcp.specialty})\n"
+            f"Computed trend: {trend}\n"
+            f"History:\n{json.dumps(timeline, indent=2, default=str)}",
+            temperature=0.4,
+            max_tokens=300,
+        )
+
+        return json.dumps({
+            "status": "success",
+            "hcp": describe_hcp(hcp),
+            "total_interactions": len(interactions),
+            "sentiment_breakdown": counts,
+            "trend": trend,
+            "timeline": timeline,
+            "analysis": analysis or _static_sentiment_advice(trend, hcp.name),
+            "source": "llm" if analysis else "fallback",
+            "message": f"📈 {hcp.name}'s sentiment trend is {trend} across {len(interactions)} interaction(s).",
+        })
+    except Exception as e:
+        logger.exception("analyze_hcp_sentiment failed")
+        return json.dumps({"status": "error", "message": f"Failed to analyse sentiment: {str(e)}"})
+    finally:
+        db.close()
+
+
+_SENTIMENT_SCORES = {"Positive": 1, "Neutral": 0, "Negative": -1}
+
+
+def _sentiment_trend(sentiments: list) -> str:
+    """Classify a chronological run of sentiments as improving/stable/declining.
+
+    Compares the average of the earlier half against the later half, so one
+    bad meeting among many does not flip the verdict.
+    """
+    scores = [_SENTIMENT_SCORES[s] for s in sentiments if s in _SENTIMENT_SCORES]
+    if len(scores) < 2:
+        return "insufficient data"
+
+    midpoint = len(scores) // 2
+    earlier = scores[:midpoint]
+    later = scores[midpoint:]
+    delta = (sum(later) / len(later)) - (sum(earlier) / len(earlier))
+
+    if delta > 0.25:
+        return "improving"
+    if delta < -0.25:
+        return "declining"
+    return "stable"
+
+
+def _static_sentiment_advice(trend: str, hcp_name: str) -> str:
+    """Advice for the next visit when the LLM is unavailable."""
+    return {
+        "improving": (
+            f"{hcp_name}'s sentiment is improving. Build on it: bring the next "
+            f"stage of clinical evidence and ask for a concrete commitment."
+        ),
+        "declining": (
+            f"{hcp_name}'s sentiment is declining. Lead the next visit by asking "
+            f"what has changed, and bring data that answers their objections directly."
+        ),
+        "stable": (
+            f"{hcp_name}'s sentiment is stable. Introduce something new - fresh "
+            f"outcome data or a peer discussion - to move the relationship forward."
+        ),
+    }.get(
+        trend,
+        f"There is not enough history with {hcp_name} yet. Focus the next visit "
+        f"on understanding their patient mix and current prescribing habits.",
+    )
+
+
 # Export all tools as a list for the agent
-ALL_TOOLS = [log_interaction, edit_interaction, suggest_followups, get_hcp_insights, search_hcp]
+ALL_TOOLS = [
+    log_interaction,
+    edit_interaction,
+    suggest_followups,
+    get_hcp_insights,
+    search_hcp,
+    get_hcp_history,
+    analyze_hcp_sentiment,
+]

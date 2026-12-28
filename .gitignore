@@ -66,3 +66,4 @@ ehthumbs.db
 *.log
 project_status.md
 task.md
+*.db.bak

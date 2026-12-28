@@ -1,11 +1,15 @@
-import { useState, useEffect, useCallback } from 'react';
-import { useDispatch, useSelector } from 'react-redux';
+import { useState, useEffect, useRef } from 'react';
+import { useDispatch, useSelector, useStore } from 'react-redux';
 import {
   setFormField,
+  setErrorMessage,
+  setHcpName,
+  selectHcp,
   resetForm,
   createInteraction,
   updateInteraction,
   fetchHCPs,
+  fetchSuggestions,
   clearMessages,
 } from '../features/interaction/interactionSlice';
 import SentimentSelector from './SentimentSelector';
@@ -15,32 +19,36 @@ const INTERACTION_TYPES = ['Meeting', 'Phone Call', 'Email', 'Video Call', 'Conf
 
 const InteractionForm = () => {
   const dispatch = useDispatch();
-  const { formData, hcps, loading, selectedInteraction, hcpLoading } = useSelector(
-    (state) => state.interaction
-  );
+  const {
+    formData,
+    hcps,
+    loading,
+    selectedInteraction,
+    hcpLoading,
+    suggestions,
+    suggestionsLoading,
+    suggestionsSource,
+  } = useSelector((state) => state.interaction);
+  const store = useStore();
+  const storeRef = useRef(store);
+  storeRef.current = store;
+  const recognitionRef = useRef(null);
   const [showHCPDropdown, setShowHCPDropdown] = useState(false);
-  const [hcpSearch, setHcpSearch] = useState('');
   const [isListening, setIsListening] = useState(false);
-  const [aiSuggestions, setAiSuggestions] = useState([
-    'Schedule follow-up meeting in 2 weeks',
-    'Send clinical trial Phase III publication',
-    'Add Dr. Sharma to advisory board invite list',
-  ]);
 
-  // Debounced HCP search
+  // Debounced HCP search. The query is the form's own hcp_name field, so the
+  // box always shows what the form holds - after a submit, a Reset or an Edit
+  // alike - instead of a stale local copy.
+  const hcpQuery = formData.hcp_name;
   useEffect(() => {
     const timer = setTimeout(() => {
-      if (hcpSearch.length >= 1) {
-        dispatch(fetchHCPs(hcpSearch));
-      }
+      dispatch(fetchHCPs(hcpQuery || ''));
     }, 300);
     return () => clearTimeout(timer);
-  }, [hcpSearch, dispatch]);
+  }, [hcpQuery, dispatch]);
 
   const handleHCPSelect = (hcp) => {
-    dispatch(setFormField({ field: 'hcp_id', value: hcp.id }));
-    dispatch(setFormField({ field: 'hcp_name', value: hcp.name }));
-    setHcpSearch(hcp.name);
+    dispatch(selectHcp({ id: hcp.id, name: hcp.name }));
     setShowHCPDropdown(false);
   };
 
@@ -52,7 +60,16 @@ const InteractionForm = () => {
     e.preventDefault();
     dispatch(clearMessages());
 
+    // The HCP must be picked from the dropdown: a typed name alone does not
+    // identify a doctor, and saving without one is what this message prevents.
     if (!formData.hcp_id) {
+      dispatch(
+        setErrorMessage(
+          formData.hcp_name
+            ? `Select "${formData.hcp_name}" from the dropdown list to confirm which doctor you mean.`
+            : 'Choose a doctor from the HCP Name list before saving.'
+        )
+      );
       return;
     }
 
@@ -77,38 +94,103 @@ const InteractionForm = () => {
     }
   };
 
+  /**
+   * Start or stop dictation.
+   *
+   * The recogniser is kept in a ref. Building a new one on every click, as
+   * this did before, meant "stop" created a fresh recogniser and stopped
+   * that instead of the one actually running, so it never stopped.
+   *
+   * Only final results are appended, and each result is appended once, so
+   * the interim text no longer lands in the field repeatedly.
+   */
   const handleVoiceNote = () => {
-    if (!('webkitSpeechRecognition' in window || 'SpeechRecognition' in window)) {
-      alert('Speech recognition is not supported in your browser.');
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
       return;
     }
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    const recognition = new SpeechRecognition();
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.lang = 'en-US';
-
-    if (isListening) {
-      recognition.stop();
-      setIsListening(false);
+    if (!SpeechRecognition) {
+      dispatch(setErrorMessage('Speech recognition is not supported in this browser.'));
       return;
     }
 
-    setIsListening(true);
-    recognition.start();
+    const recognition = new SpeechRecognition();
+    recognition.continuous = true;
+    recognition.interimResults = false;
+    recognition.lang = 'en-US';
 
     recognition.onresult = (event) => {
-      let transcript = '';
+      let finalText = '';
       for (let i = event.resultIndex; i < event.results.length; i++) {
-        transcript += event.results[i][0].transcript;
+        if (event.results[i].isFinal) {
+          finalText += event.results[i][0].transcript;
+        }
       }
-      dispatch(setFormField({ field: 'topics_discussed', value: formData.topics_discussed + ' ' + transcript }));
+      const addition = finalText.trim();
+      if (!addition) return;
+
+      // Read the latest value from the store, not from the closure, so
+      // consecutive phrases do not overwrite one another.
+      const current = storeRef.current.getState().interaction.formData.topics_discussed;
+      dispatch(
+        setFormField({
+          field: 'topics_discussed',
+          value: current ? `${current} ${addition}` : addition,
+        })
+      );
     };
 
-    recognition.onerror = () => setIsListening(false);
-    recognition.onend = () => setIsListening(false);
+    const finish = () => {
+      recognitionRef.current = null;
+      setIsListening(false);
+    };
+
+    recognition.onerror = (event) => {
+      if (event?.error && event.error !== 'aborted' && event.error !== 'no-speech') {
+        dispatch(setErrorMessage(`Voice note stopped: ${event.error}`));
+      }
+      finish();
+    };
+    recognition.onend = finish;
+
+    recognitionRef.current = recognition;
+    setIsListening(true);
+    recognition.start();
   };
+
+  // Stop dictation if the form unmounts while the microphone is live.
+  useEffect(() => () => recognitionRef.current?.abort(), []);
+
+  /** Ask the backend for follow-ups about the interaction currently in the form. */
+  const handleSuggest = () => {
+    dispatch(clearMessages());
+    dispatch(
+      fetchSuggestions(
+        selectedInteraction
+          ? { interaction_id: selectedInteraction.id }
+          : {
+              hcp_id: formData.hcp_id || null,
+              interaction_type: formData.interaction_type,
+              topics_discussed: formData.topics_discussed,
+              sentiment: formData.sentiment,
+              outcomes: formData.outcomes,
+            }
+      )
+    );
+  };
+
+  // When an existing interaction is opened for editing, fetch suggestions
+  // for that record straight away.
+  const editingId = selectedInteraction?.id;
+  useEffect(() => {
+    if (editingId) dispatch(fetchSuggestions({ interaction_id: editingId }));
+  }, [editingId, dispatch]);
+
+  const canSuggest = Boolean(
+    selectedInteraction || formData.topics_discussed?.trim() || formData.outcomes?.trim()
+  );
 
   return (
     <div className="interaction-form">
@@ -131,11 +213,10 @@ const InteractionForm = () => {
                   type="text"
                   id="hcp-name-input"
                   placeholder="Search or select HCP..."
-                  value={hcpSearch || formData.hcp_name}
+                  value={formData.hcp_name}
                   onChange={(e) => {
-                    setHcpSearch(e.target.value);
                     setShowHCPDropdown(true);
-                    dispatch(setFormField({ field: 'hcp_name', value: e.target.value }));
+                    dispatch(setHcpName(e.target.value));
                   }}
                   onFocus={() => setShowHCPDropdown(true)}
                   onBlur={() => setTimeout(() => setShowHCPDropdown(false), 200)}
@@ -300,17 +381,43 @@ const InteractionForm = () => {
             />
           </div>
 
-          {/* AI Suggested Follow-ups */}
-          {aiSuggestions.length > 0 && (
-            <div className="ai-suggestions">
-              <p className="ai-suggestions__label">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
-                  <path d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
-                </svg>
-                AI Suggested Follow-ups:
+          {/* AI Suggested Follow-ups - generated for this interaction */}
+          <div className="ai-suggestions">
+            <p className="ai-suggestions__label">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
+                <path d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+              </svg>
+              AI Suggested Follow-ups:
+              <button
+                type="button"
+                className="ai-suggestions__refresh"
+                onClick={handleSuggest}
+                disabled={suggestionsLoading || !canSuggest}
+                title={
+                  canSuggest
+                    ? 'Generate follow-ups for this interaction'
+                    : 'Add what was discussed first'
+                }
+              >
+                {suggestionsLoading
+                  ? 'Generating…'
+                  : suggestions.length
+                    ? 'Regenerate'
+                    : 'Generate'}
+              </button>
+            </p>
+
+            {!suggestionsLoading && suggestions.length === 0 && (
+              <p className="ai-suggestions__empty">
+                {canSuggest
+                  ? 'Generate suggestions based on what you have entered.'
+                  : 'Enter the topics discussed to get suggestions for this interaction.'}
               </p>
+            )}
+
+            {suggestions.length > 0 && (
               <div className="ai-suggestions__list">
-                {aiSuggestions.map((suggestion, idx) => (
+                {suggestions.map((suggestion, idx) => (
                   <button
                     key={idx}
                     type="button"
@@ -326,8 +433,15 @@ const InteractionForm = () => {
                   </button>
                 ))}
               </div>
-            </div>
-          )}
+            )}
+
+            {suggestionsSource === 'fallback' && suggestions.length > 0 && (
+              <p className="ai-suggestions__note">
+                The AI model was unavailable, so these are standard suggestions
+                for this sentiment.
+              </p>
+            )}
+          </div>
         </div>
 
         {/* Submit Buttons */}
@@ -342,7 +456,7 @@ const InteractionForm = () => {
           <button
             type="submit"
             className="btn btn--primary"
-            disabled={loading || !formData.hcp_id}
+            disabled={loading}
           >
             {loading ? (
               <span className="btn__loader"></span>

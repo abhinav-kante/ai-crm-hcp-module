@@ -1,19 +1,18 @@
 import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
-import axios from 'axios';
+import apiClient, { errorMessage } from '../../api/client';
 
-const API_BASE = 'http://localhost:8000/api';
 
 export const sendMessage = createAsyncThunk(
   'chat/sendMessage',
   async ({ message, sessionId }, { rejectWithValue }) => {
     try {
-      const response = await axios.post(`${API_BASE}/chat`, {
+      const response = await apiClient.post(`/chat`, {
         message,
         session_id: sessionId,
       });
       return response.data;
     } catch (error) {
-      return rejectWithValue(error.response?.data?.detail || 'Failed to send message');
+      return rejectWithValue(errorMessage(error, 'Failed to send message'));
     }
   }
 );

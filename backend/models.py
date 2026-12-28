@@ -5,8 +5,13 @@ Defines HCPs, Interactions, and Products tables.
 
 from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Float
 from sqlalchemy.orm import relationship
-from datetime import datetime
+from datetime import datetime, timezone
 from database import Base
+
+
+def utcnow() -> datetime:
+    """Naive UTC timestamp. Replaces the deprecated ``datetime.utcnow()``."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class HCP(Base):
@@ -21,7 +26,7 @@ class HCP(Base):
     phone = Column(String(20), nullable=True)
     territory = Column(String(100), nullable=True)
     tier = Column(String(10), nullable=True)  # Tier 1, 2, 3
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     # Relationships
     interactions = relationship("Interaction", back_populates="hcp", cascade="all, delete-orphan")
@@ -45,8 +50,8 @@ class Interaction(Base):
     follow_up_actions = Column(Text, nullable=True)
     ai_summary = Column(Text, nullable=True)  # AI-generated summary
     ai_suggested_followups = Column(Text, nullable=True)  # JSON string
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     # Relationships
     hcp = relationship("HCP", back_populates="interactions")
@@ -60,4 +65,4 @@ class Product(Base):
     name = Column(String(200), nullable=False)
     category = Column(String(100), nullable=True)
     description = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)

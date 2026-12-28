@@ -1,0 +1,202 @@
+# AI-First CRM – HCP Module (Log Interaction Screen)
+
+A full-stack CRM system for pharmaceutical field representatives to log and manage Healthcare Professional (HCP) interactions using a **structured form** or a **conversational AI chat interface** powered by LangGraph + Groq.
+
+---
+
+## Tech Stack
+
+| Layer | Technology |
+|---|---|
+| Frontend | React 18 + Redux Toolkit + Vite |
+| Backend | Python 3.11 + FastAPI |
+| AI Agent | LangGraph |
+| LLM | Groq → `gemma2-9b-it` |
+| Database | MySQL |
+| Font | Google Inter |
+
+---
+
+## Project Structure
+
+```
+crm-hcp/
+├── backend/
+│   ├── main.py               # FastAPI entry point
+│   ├── database.py           # MySQL connection (SQLAlchemy)
+│   ├── models.py             # DB table models
+│   ├── schemas.py            # Pydantic schemas
+│   ├── requirements.txt
+│   ├── .env.example
+│   ├── routers/
+│   │   ├── hcps.py           # HCP CRUD endpoints
+│   │   ├── interactions.py   # Interaction CRUD endpoints
+│   │   └── agent.py          # LangGraph chat endpoint
+│   └── agent/
+│       ├── graph.py          # LangGraph graph definition
+│       ├── tools.py          # All 5 LangGraph tools
+│       └── prompts.py        # System prompts
+│
+└── frontend/
+    └── src/
+        ├── App.jsx           # Main layout
+        ├── App.css           # Styling
+        ├── api/
+        │   └── axiosClient.js
+        ├── store/
+        │   ├── store.js
+        │   ├── interactionSlice.js
+        │   ├── agentSlice.js
+        │   └── hcpSlice.js
+        └── components/
+            ├── LogInteractionForm.jsx
+            └── ChatInterface.jsx
+```
+
+---
+
+## LangGraph Agent & Tools
+
+The LangGraph agent acts as the intelligence layer of the CRM. When a rep types a message in the chat interface, the agent:
+
+1. **Routes** the intent to the correct tool using the LLM
+2. **Executes** the tool (DB read/write + optional LLM call)
+3. **Formats** the result into a natural language response
+
+### Tool 1 — `log_interaction`
+Captures a free-text description from the rep and uses the LLM (`gemma2-9b-it`) to extract structured fields: interaction type, date, attendees, topics discussed, sentiment, outcomes, and follow-up summary. Saves the result to MySQL.
+
+**Example trigger:** *"Met Dr. Sharma today, discussed OncoBoost Phase III data, she was very receptive — positive sentiment. Shared the efficacy brochure."*
+
+### Tool 2 — `edit_interaction`
+Understands a natural language edit request and uses the LLM to identify which fields to update in an existing interaction record.
+
+**Example trigger:** *"Update interaction 3 — change sentiment to Negative and add that she requested more samples."*
+
+### Tool 3 — `get_hcp_history`
+Retrieves all past interactions for a given HCP from the database. Pure DB query — no LLM needed.
+
+**Example trigger:** *"Show me my interaction history with Dr. Kapoor."*
+
+### Tool 4 — `suggest_followup_actions`
+Uses the LLM to generate 3–5 specific, actionable follow-up tasks based on the context of a logged interaction (topics discussed, sentiment, outcomes).
+
+**Example trigger:** *"Suggest follow-up actions for interaction 2."*
+
+### Tool 5 — `analyze_hcp_sentiment`
+Fetches all past interactions for an HCP and uses the LLM to analyze the sentiment trend (improving / stable / declining) and recommend an approach for the next visit.
+
+**Example trigger:** *"How is Dr. Mehta responding to our product overall?"*
+
+---
+
+## Setup Instructions
+
+### Prerequisites
+- Python 3.11+
+- Node.js 18+
+- MySQL Server running locally
+- Groq API key from [console.groq.com](https://console.groq.com)
+
+---
+
+### Backend Setup
+
+```bash
+cd backend
+
+# 1. Create virtual environment
+python -m venv venv
+venv\Scripts\activate        # Windows
+# source venv/bin/activate   # Mac/Linux
+
+# 2. Install dependencies
+pip install -r requirements.txt
+
+# 3. Create MySQL database
+# Open MySQL Workbench or CLI and run:
+# CREATE DATABASE crm_hcp;
+
+# 4. Configure environment
+copy .env.example .env
+# Edit .env and fill in:
+#   GROQ_API_KEY=your_key_here
+#   DATABASE_URL=mysql+pymysql://root:yourpassword@localhost:3306/crm_hcp
+
+# 5. Start the server (tables auto-created on startup)
+uvicorn main:app --reload --port 8000
+```
+
+API docs available at: `http://localhost:8000/docs`
+
+---
+
+### Frontend Setup
+
+```bash
+cd frontend
+
+# 1. Install dependencies
+npm install
+
+# 2. Start dev server
+npm run dev
+```
+
+Frontend available at: `http://localhost:5173`
+
+---
+
+### Seed Sample HCP Data (Optional)
+
+Run this in MySQL after starting the backend:
+
+```sql
+USE crm_hcp;
+
+INSERT INTO hcps (name, specialty, hospital, location, email) VALUES
+('Dr. Anjali Sharma', 'Oncologist', 'Apollo Hospitals', 'Hyderabad', 'anjali.sharma@apollo.com'),
+('Dr. Rajesh Kapoor', 'Cardiologist', 'KIMS Hospital', 'Hyderabad', 'rajesh.kapoor@kims.com'),
+('Dr. Priya Mehta', 'Neurologist', 'Yashoda Hospital', 'Hyderabad', 'priya.mehta@yashoda.com');
+```
+
+---
+
+## API Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/hcps/` | List all HCPs |
+| POST | `/api/hcps/` | Create HCP |
+| GET | `/api/interactions/` | List all interactions |
+| GET | `/api/interactions/hcp/{id}` | Get interactions by HCP |
+| POST | `/api/interactions/` | Create interaction (form) |
+| PUT | `/api/interactions/{id}` | Update interaction |
+| POST | `/api/agent/chat` | Send message to AI agent |
+
+---
+
+## Architecture Flow
+
+```
+User (Chat Input)
+      ↓
+FastAPI /api/agent/chat
+      ↓
+LangGraph: route_intent node
+  → LLM decides which tool to invoke
+      ↓
+LangGraph: execute_tool node
+  → Tool runs (DB + optional LLM)
+      ↓
+LangGraph: generate_response node
+  → LLM formats natural language reply
+      ↓
+Response returned to React UI
+```
+
+---
+
+## Author
+
+Abhinav Kante | GitHub: [@abhinav-kante](https://github.com/abhinav-kante)
