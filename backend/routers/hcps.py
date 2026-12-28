@@ -7,8 +7,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy import or_
 from typing import Optional, List
 from database import get_db
-from models import HCP, Interaction
-from schemas import HCPResponse
+from models import HCP
+from schemas import HCPCreate, HCPResponse
 
 router = APIRouter(prefix="/api/hcps", tags=["HCPs"])
 
@@ -40,6 +40,28 @@ async def list_hcps(
         query = query.filter(HCP.territory.ilike(f"%{territory}%"))
     
     return query.order_by(HCP.name).all()
+
+
+@router.post("", response_model=HCPResponse, status_code=201)
+async def create_hcp(data: HCPCreate, db: Session = Depends(get_db)):
+    """Create a new HCP profile.
+
+    Rejects a name that already exists, so the CRM does not end up with two
+    records for the same doctor.
+    """
+    existing = db.query(HCP).filter(HCP.name.ilike(data.name.strip())).first()
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail=f"An HCP named '{existing.name}' already exists (id {existing.id}).",
+        )
+
+    hcp = HCP(**data.model_dump())
+    hcp.name = hcp.name.strip()
+    db.add(hcp)
+    db.commit()
+    db.refresh(hcp)
+    return hcp
 
 
 @router.get("/{hcp_id}", response_model=HCPResponse)
